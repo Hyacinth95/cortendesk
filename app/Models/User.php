@@ -295,17 +295,88 @@ class User extends Authenticatable
      */
     public function accessibleDeviceGroupIds(): array
     {
-        $direct = $this->deviceGroups()->pluck('device_groups.id');
+        $id = (int) $this->getKey();
 
-        $viaGroups = DB::table('device_group_user_group')
+        return self::accessibleDeviceGroupIdsFor([$id])[$id] ?? [];
+    }
+
+    /**
+     * The same union for many users in a fixed number of queries, for callers
+     * that publish or filter a whole fleet (the server-link policy read every
+     * few seconds). Keeping the single-user method on this batch keeps their
+     * semantics from drifting apart.
+     *
+     * @param  array<int,int|string>  $userIds
+     * @return array<int,array<int,int>>
+     */
+    public static function accessibleDeviceGroupIdsFor(array $userIds): array
+    {
+        $userIds = array_values(array_unique(array_map('intval', $userIds)));
+        if ($userIds === []) {
+            return [];
+        }
+
+        $grants = array_fill_keys($userIds, []);
+        $add = function (int $userId, mixed $groupId) use (&$grants): void {
+            if (isset($grants[$userId])) {
+                $grants[$userId][(int) $groupId] = true;
+            }
+        };
+
+        // Direct per-user grants.
+        DB::table('device_group_user')
+            ->whereIn('user_id', $userIds)
+            ->get(['user_id', 'device_group_id'])
+            ->each(fn ($row) => $add((int) $row->user_id, $row->device_group_id));
+
+        // Grants carried by the user groups the user belongs to.
+        DB::table('device_group_user_group')
             ->join('user_group_user', 'user_group_user.user_group_id', '=', 'device_group_user_group.user_group_id')
-            ->where('user_group_user.user_id', $this->id)
-            ->pluck('device_group_user_group.device_group_id');
+            ->whereIn('user_group_user.user_id', $userIds)
+            ->get([
+                'user_group_user.user_id as user_id',
+                'device_group_user_group.device_group_id as device_group_id',
+            ])
+            ->each(fn ($row) => $add((int) $row->user_id, $row->device_group_id));
 
-        $viaAccess = $this->groupAccessTargetIds(GroupAccess::TARGET_DEVICE_GROUP);
+        // "Accessed from" grants whose accessor is the user.
+        DB::table('group_accesses')
+            ->where('target_type', GroupAccess::TARGET_DEVICE_GROUP)
+            ->where('accessor_type', GroupAccess::ACCESSOR_USER)
+            ->whereIn('accessor_id', $userIds)
+            ->get(['accessor_id', 'target_id'])
+            ->each(fn ($row) => $add((int) $row->accessor_id, $row->target_id));
 
-        return $direct->merge($viaGroups)->merge($viaAccess)
-            ->map(fn ($id) => (int) $id)->unique()->values()->all();
+        // "Accessed from" grants whose accessor is one of the user's groups.
+        $usersByGroup = [];
+        DB::table('user_group_user')
+            ->whereIn('user_id', $userIds)
+            ->get(['user_id', 'user_group_id'])
+            ->each(function ($row) use (&$usersByGroup): void {
+                $usersByGroup[(int) $row->user_group_id][] = (int) $row->user_id;
+            });
+
+        if ($usersByGroup !== []) {
+            DB::table('group_accesses')
+                ->where('target_type', GroupAccess::TARGET_DEVICE_GROUP)
+                ->where('accessor_type', GroupAccess::ACCESSOR_USER_GROUP)
+                ->whereIn('accessor_id', array_keys($usersByGroup))
+                ->get(['accessor_id', 'target_id'])
+                ->each(function ($row) use (&$grants, $usersByGroup): void {
+                    foreach ($usersByGroup[(int) $row->accessor_id] ?? [] as $userId) {
+                        $grants[$userId][(int) $row->target_id] = true;
+                    }
+                });
+        }
+
+        $result = [];
+        foreach ($grants as $userId => $groupIds) {
+            $ids = array_map('intval', array_keys($groupIds));
+            sort($ids, SORT_NUMERIC);
+            $result[$userId] = $ids;
+        }
+
+        return $result;
     }
 
     /**

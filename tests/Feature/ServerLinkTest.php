@@ -9,12 +9,14 @@ use App\Models\ClientToken;
 use App\Models\ConsoleAudit;
 use App\Models\Device;
 use App\Models\DeviceGroup;
+use App\Models\GroupAccess;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\UserGroup;
 use App\Services\FleetDiagnostics;
 use App\Services\ServerLink;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Livewire\Livewire;
 
@@ -99,7 +101,7 @@ it('maps hashed access tokens to the device they were issued to', function () {
     expect($tokens)->toBe([hash('sha256', $live->token) => '100000001']);
 });
 
-// ---- ACL v2 (strict session admission, CortenDesk Server 1.6+) ---------------
+// ---- ACL v2 (strict session admission, ACL v2-capable server) ----------------
 
 /**
  * The decision hbbs makes from an ACL v2 snapshot: an admin sees every
@@ -226,6 +228,12 @@ it('publishes ACL v2 principals, approved targets and active credentials', funct
                 "ACL and visibleTo disagree for user {$user->id}, device {$deviceId}",
             );
         }
+
+        // The bulk principal build and the single-user accessor still agree.
+        $groups = $user->accessibleDeviceGroupIds();
+        sort($groups, SORT_NUMERIC);
+        expect($acl['principals'][(string) $user->id]['group_ids'])
+            ->toBe(array_map('strval', $groups));
     }
 
     // Carol can read the shared book, but it grants her no session access.
@@ -254,6 +262,58 @@ it('serializes empty ACL maps as objects and keeps the ETag stable', function ()
     expect($etag)->not->toBeEmpty()
         ->and($this->getJson('/api/server/policy', linkHeaders() + ['If-None-Match' => $etag])->status())
             ->toBe(304);
+});
+
+it('batches ACL grant queries instead of four per active user', function () {
+    linkOn();
+
+    $folder = DeviceGroup::create(['name' => 'Folder']);
+    $team = UserGroup::create(['name' => 'Team']);
+    $team->deviceGroups()->attach($folder);
+
+    $makeUser = function (int $n) use ($folder, $team): User {
+        $user = User::factory()->create();
+
+        if ($n % 3 === 0) {
+            $user->deviceGroups()->attach($folder);          // direct grant
+        } elseif ($n % 3 === 1) {
+            $team->users()->attach($user);                   // user-group grant
+        } else {
+            GroupAccess::create([                            // group_accesses grant
+                'accessor_type' => GroupAccess::ACCESSOR_USER,
+                'accessor_id' => $user->id,
+                'target_type' => GroupAccess::TARGET_DEVICE_GROUP,
+                'target_id' => $folder->id,
+            ]);
+        }
+
+        return $user;
+    };
+
+    for ($i = 0; $i < 3; $i++) {
+        $makeUser($i);
+    }
+    linkDevice('100000401', ['device_group_id' => $folder->id]);
+
+    // Warm any request-scoped caches before counting.
+    app(ServerLink::class)->policy();
+
+    DB::enableQueryLog();
+    DB::flushQueryLog();
+    app(ServerLink::class)->policy();
+    $small = count(DB::getQueryLog());
+
+    for ($i = 0; $i < 12; $i++) {
+        $makeUser($i);
+    }
+
+    DB::flushQueryLog();
+    app(ServerLink::class)->policy();
+    $large = count(DB::getQueryLog());
+    DB::disableQueryLog();
+
+    // The fleet grew, but the grant queries are a fixed set, not per user.
+    expect($large)->toBe($small);
 });
 
 it('answers 304 while the policy is unchanged', function () {

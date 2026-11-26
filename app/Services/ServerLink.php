@@ -23,8 +23,9 @@ class ServerLink
     public const MODE_APPROVED = 'approved';
 
     /**
-     * The account-scoped access policy hbbs 1.6+ enforces in strict session
-     * admission. Older hbbs ignores the extra top-level `acl` member.
+     * The account-scoped access policy an ACL v2-capable hbbs enforces in
+     * strict session admission. Older hbbs ignores the extra top-level `acl`
+     * member.
      */
     public const ACL_SCHEMA = 'cortendesk.acl.v2';
 
@@ -114,23 +115,29 @@ class ServerLink
             });
         ksort($devices, SORT_STRING);
 
-        $principals = [];
-        $activeIds = [];
+        $active = [];
 
         User::query()->where('is_active', true)
             ->select(['id', 'is_admin'])
             ->orderBy('id')
-            ->chunk(2000, function ($users) use (&$principals, &$activeIds) {
+            ->chunk(2000, function ($users) use (&$active) {
                 foreach ($users as $user) {
-                    $groups = $user->accessibleDeviceGroupIds();
-                    sort($groups, SORT_NUMERIC);
-                    $principals[(string) $user->id] = [
-                        'all_devices' => $user->seesAllDevices(),
-                        'group_ids' => array_map('strval', $groups),
-                    ];
-                    $activeIds[(int) $user->id] = true;
+                    $active[(int) $user->id] = $user->seesAllDevices();
                 }
             });
+
+        // One fixed set of grant queries for the whole fleet: polling must not
+        // cost four queries per active user, and the single-user method now
+        // delegates to this same bulk computation.
+        $grants = User::accessibleDeviceGroupIdsFor(array_keys($active));
+
+        $principals = [];
+        foreach ($active as $userId => $allDevices) {
+            $principals[(string) $userId] = [
+                'all_devices' => $allDevices,
+                'group_ids' => array_map('strval', $grants[$userId] ?? []),
+            ];
+        }
         ksort($principals, SORT_STRING);
 
         $tokens = [];
@@ -141,13 +148,13 @@ class ServerLink
             ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()))
             ->orderBy('id')
             ->select(['id', 'token', 'device_id', 'user_id'])
-            ->chunk(2000, function ($rows) use (&$tokens, &$credentialUsers, $activeIds) {
+            ->chunk(2000, function ($rows) use (&$tokens, &$credentialUsers, $active) {
                 foreach ($rows as $row) {
                     $hash = hash('sha256', $row->token);
                     $tokens[$hash] = (string) $row->device_id;
                     // A disabled account must not be resolvable as an identity,
                     // even while its old client token is still valid.
-                    if ($row->user_id !== null && isset($activeIds[(int) $row->user_id])) {
+                    if ($row->user_id !== null && isset($active[(int) $row->user_id])) {
                         $credentialUsers[$hash] = (string) $row->user_id;
                     }
                 }
