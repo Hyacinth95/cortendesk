@@ -2,11 +2,16 @@
 
 use App\Contracts\TcpProbe;
 use App\Livewire\SettingsPage;
+use App\Models\AddressBook;
+use App\Models\AddressBookEntry;
+use App\Models\AddressBookRule;
 use App\Models\ClientToken;
 use App\Models\ConsoleAudit;
 use App\Models\Device;
+use App\Models\DeviceGroup;
 use App\Models\Setting;
 use App\Models\User;
+use App\Models\UserGroup;
 use App\Services\FleetDiagnostics;
 use App\Services\ServerLink;
 use Illuminate\Http\Request;
@@ -92,6 +97,163 @@ it('maps hashed access tokens to the device they were issued to', function () {
     $tokens = $this->getJson('/api/server/policy', linkHeaders())->json('tokens');
 
     expect($tokens)->toBe([hash('sha256', $live->token) => '100000001']);
+});
+
+// ---- ACL v2 (strict session admission, CortenDesk Server 1.6+) ---------------
+
+/**
+ * The decision hbbs makes from an ACL v2 snapshot: an admin sees every
+ * approved target, a device owner their own, and a user the targets in a
+ * device group they were granted (directly, through a user group, or through
+ * group_accesses). Kept in the test so a change to either side stands out.
+ */
+function aclCovers(array $acl, string $userId, string $deviceId): bool
+{
+    $principal = $acl['principals'][$userId] ?? null;
+    $device = $acl['devices'][$deviceId] ?? null;
+
+    if ($principal === null || $device === null) {
+        return false;
+    }
+    if ($principal['all_devices']) {
+        return true;
+    }
+    if (($device['owner_id'] ?? null) === $userId) {
+        return true;
+    }
+
+    return $device['group_id'] !== null
+        && in_array($device['group_id'], $principal['group_ids'], true);
+}
+
+it('publishes ACL v2 principals, approved targets and active credentials', function () {
+    linkOn();
+
+    $admin = User::factory()->admin()->create();
+    $alice = User::factory()->create();                 // direct grants, attached out of order
+    $bob = User::factory()->create();                   // indirect through a user group
+    $carol = User::factory()->create();                 // owns a device, no group grants
+    $dave = User::factory()->create();                  // granted through group_accesses
+    $disabled = User::factory()->create(['is_active' => false]);
+
+    $first = DeviceGroup::create(['name' => 'First']);
+    $second = DeviceGroup::create(['name' => 'Second']);
+    $alice->deviceGroups()->attach([$second->id, $first->id]);
+
+    $team = UserGroup::create(['name' => 'Team']);
+    $team->users()->attach($bob);
+    $team->deviceGroups()->attach($first);
+
+    $daveTeam = UserGroup::create(['name' => 'Dave Team']);
+    $daveTeam->users()->attach($dave);
+    $second->syncAccessorUserGroups([$daveTeam->id]);
+
+    $aliceDesk = linkDevice('100000201', ['user_id' => $alice->id, 'device_group_id' => $first->id]);
+    $carolsDesk = linkDevice('100000202', ['user_id' => $carol->id]);
+    $unowned = linkDevice('100000203');
+    $inFirst = linkDevice('100000204', ['device_group_id' => $first->id]);
+    $inSecond = linkDevice('100000205', ['device_group_id' => $second->id]);
+    $pending = linkDevice('100000206', ['status' => Device::STATUS_PENDING, 'device_group_id' => $first->id]);
+    $recycled = linkDevice('100000207', ['device_group_id' => $first->id]);
+    $recycled->delete();
+
+    // A shared address book anyone may read is not session authorization.
+    $book = AddressBook::create(['name' => 'Shared', 'owner_user_id' => $admin->id, 'is_personal' => false]);
+    AddressBookRule::create([
+        'address_book_id' => $book->id,
+        'subject_type' => 'everyone',
+        'subject_id' => null,
+        'permission' => AddressBookRule::PERM_READ,
+    ]);
+    AddressBookEntry::create(['address_book_id' => $book->id, 'rustdesk_id' => $inFirst->rustdesk_id]);
+
+    $live = ClientToken::issue($alice, ['id' => $aliceDesk->rustdesk_id]);
+    $expired = ClientToken::issue($alice, ['id' => $aliceDesk->rustdesk_id]);
+    $expired->update(['expires_at' => now()->subDay()]);
+    $unbound = ClientToken::issue($alice);
+    $disabledToken = ClientToken::issue($disabled, ['id' => $unowned->rustdesk_id]);
+
+    $policy = $this->getJson('/api/server/policy', linkHeaders())->assertOk();
+    $acl = $policy->json('acl');
+
+    expect($acl['schema'])->toBe(ServerLink::ACL_SCHEMA)
+        ->and($acl['principals'][(string) $alice->id]['all_devices'])->toBeFalse()
+        // Sorted numerically, even though the grants were attached the other way.
+        ->and($acl['principals'][(string) $alice->id]['group_ids'])
+            ->toBe([(string) $first->id, (string) $second->id])
+        ->and(array_keys($acl['principals'][(string) $alice->id]))->toBe(['all_devices', 'group_ids'])
+        ->and($acl['principals'][(string) $admin->id]['all_devices'])->toBeTrue()
+        ->and($acl['principals'])->not->toHaveKey((string) $disabled->id);
+
+    // Direct, user-group and group_accesses grants all reach the principal.
+    expect($acl['principals'][(string) $bob->id]['group_ids'])->toBe([(string) $first->id])
+        ->and($acl['principals'][(string) $dave->id]['group_ids'])->toBe([(string) $second->id])
+        ->and($acl['principals'][(string) $carol->id]['group_ids'])->toBe([]);
+
+    // Targets are approved, non-recycled devices with owner/group as stored.
+    $targetIds = array_map('strval', array_keys($acl['devices']));
+    expect($targetIds)->toContain($inFirst->rustdesk_id)
+        ->and($targetIds)->not->toContain($pending->rustdesk_id)
+        ->and($targetIds)->not->toContain($recycled->rustdesk_id)
+        ->and($acl['devices'][$carolsDesk->rustdesk_id]['owner_id'])->toBe((string) $carol->id)
+        ->and($acl['devices'][$carolsDesk->rustdesk_id]['group_id'])->toBeNull()
+        ->and($acl['devices'][$inFirst->rustdesk_id]['group_id'])->toBe((string) $first->id)
+        ->and($acl['devices'][$unowned->rustdesk_id]['owner_id'])->toBeNull();
+
+    // Valid bound tokens still map to their device; only active accounts get a
+    // credential_users entry, so a disabled user cannot resolve as an identity.
+    $tokens = $policy->json('tokens');
+    expect($tokens)->toHaveCount(2)
+        ->and($tokens[hash('sha256', $live->token)])->toBe((string) $aliceDesk->rustdesk_id)
+        ->and($tokens[hash('sha256', $disabledToken->token)])->toBe((string) $unowned->rustdesk_id)
+        ->and($tokens)->not->toHaveKey(hash('sha256', $expired->token))
+        ->and($tokens)->not->toHaveKey(hash('sha256', $unbound->token));
+
+    $credentials = $acl['credential_users'];
+    expect($credentials)->toHaveCount(1)
+        ->and($credentials[hash('sha256', $live->token)])->toBe((string) $alice->id)
+        ->and($credentials)->not->toHaveKey(hash('sha256', $disabledToken->token))
+        ->and($credentials)->not->toHaveKey(hash('sha256', $expired->token))
+        ->and($credentials)->not->toHaveKey(hash('sha256', $unbound->token));
+
+    // The published decision is exactly the console's visibility decision.
+    $approvedIds = Device::query()->approved()->orderBy('id')->pluck('rustdesk_id')->all();
+    foreach (User::query()->where('is_active', true)->get() as $user) {
+        foreach ($approvedIds as $deviceId) {
+            $visible = Device::query()->visibleTo($user)->where('rustdesk_id', $deviceId)->exists();
+            expect(aclCovers($acl, (string) $user->id, (string) $deviceId))->toBe(
+                $visible,
+                "ACL and visibleTo disagree for user {$user->id}, device {$deviceId}",
+            );
+        }
+    }
+
+    // Carol can read the shared book, but it grants her no session access.
+    expect($book->permissionFor($carol->fresh()))->toBeGreaterThan(0)
+        ->and(aclCovers($acl, (string) $carol->id, $inFirst->rustdesk_id))->toBeFalse()
+        ->and(Device::query()->visibleTo($carol->fresh())->whereKey($inFirst->id)->exists())->toBeFalse();
+});
+
+it('serializes empty ACL maps as objects and keeps the ETag stable', function () {
+    linkOn();
+    $user = User::factory()->create();
+    $first = DeviceGroup::create(['name' => 'First']);
+    $second = DeviceGroup::create(['name' => 'Second']);
+    $user->deviceGroups()->attach([$second, $first]);
+    linkDevice('100000301', ['device_group_id' => $first->id, 'user_id' => $user->id]);
+    linkDevice('100000302', ['device_group_id' => $second->id]);
+
+    $one = $this->getJson('/api/server/policy', linkHeaders())->assertOk();
+    $two = $this->getJson('/api/server/policy', linkHeaders())->assertOk();
+
+    expect($two->getContent())->toBe($one->getContent())
+        ->and($one->getContent())->toContain('"credential_users":{}')
+        ->and($one->getContent())->toContain('"tokens":{}');
+
+    $etag = $one->headers->get('ETag');
+    expect($etag)->not->toBeEmpty()
+        ->and($this->getJson('/api/server/policy', linkHeaders() + ['If-None-Match' => $etag])->status())
+            ->toBe(304);
 });
 
 it('answers 304 while the policy is unchanged', function () {

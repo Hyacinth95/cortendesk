@@ -22,6 +22,12 @@ class ServerLink
 
     public const MODE_APPROVED = 'approved';
 
+    /**
+     * The account-scoped access policy hbbs 1.6+ enforces in strict session
+     * admission. Older hbbs ignores the extra top-level `acl` member.
+     */
+    public const ACL_SCHEMA = 'cortendesk.acl.v2';
+
     /** Web client tickets live this long; the page mints a fresh one on load. */
     public const TICKET_TTL_SECONDS = 12 * 3600;
 
@@ -72,38 +78,82 @@ class ServerLink
      * go out as sha256 hashes, keyed to the device they were issued to, so
      * hbbs can tell which device a signed-in client is.
      *
-     * @return array{mode: string, allow: list<string>, incoming_only: list<string>, tokens: object, ip_match: bool}
+     * The `acl` member adds the account side: active users with the device
+     * groups they can reach, every approved target's owner and group, and the
+     * active user behind each bound token. hbbs can then answer "may this
+     * account reach that device?" from one snapshot, using the same rules as
+     * Device::scopeVisibleTo() (admin, ownership, granted groups) without a
+     * user-by-device table. Keys and ids are decimal strings so the JSON is
+     * stable across databases, and the maps are sorted so the ETag only moves
+     * when the policy does. Only tokens already bound to a device appear in
+     * credential_users: an unbound token cannot identify an initiator.
+     *
+     * @return array{mode: string, allow: list<string>, incoming_only: list<string>, tokens: object, ip_match: bool, acl: array{schema: string, principals: object, devices: object, credential_users: object}}
      */
     public function policy(): array
     {
         $allow = [];
         $incomingOnly = [];
+        $devices = [];
 
         Device::query()->approved()
-            ->select(['id', 'rustdesk_id', 'can_initiate'])
+            ->select(['id', 'rustdesk_id', 'can_initiate', 'user_id', 'device_group_id'])
             ->orderBy('id')
-            ->chunk(2000, function ($devices) use (&$allow, &$incomingOnly) {
-                foreach ($devices as $device) {
+            ->chunk(2000, function ($rows) use (&$allow, &$incomingOnly, &$devices) {
+                foreach ($rows as $device) {
                     if ($device->can_initiate) {
                         $allow[] = $device->rustdesk_id;
                     } else {
                         $incomingOnly[] = $device->rustdesk_id;
                     }
+                    $devices[(string) $device->rustdesk_id] = [
+                        'owner_id' => $device->user_id === null ? null : (string) $device->user_id,
+                        'group_id' => $device->device_group_id === null ? null : (string) $device->device_group_id,
+                    ];
                 }
             });
+        ksort($devices, SORT_STRING);
+
+        $principals = [];
+        $activeIds = [];
+
+        User::query()->where('is_active', true)
+            ->select(['id', 'is_admin'])
+            ->orderBy('id')
+            ->chunk(2000, function ($users) use (&$principals, &$activeIds) {
+                foreach ($users as $user) {
+                    $groups = $user->accessibleDeviceGroupIds();
+                    sort($groups, SORT_NUMERIC);
+                    $principals[(string) $user->id] = [
+                        'all_devices' => $user->seesAllDevices(),
+                        'group_ids' => array_map('strval', $groups),
+                    ];
+                    $activeIds[(int) $user->id] = true;
+                }
+            });
+        ksort($principals, SORT_STRING);
 
         $tokens = [];
+        $credentialUsers = [];
+
         ClientToken::query()
             ->whereNotNull('device_id')->where('device_id', '!=', '')
             ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()))
             ->orderBy('id')
-            ->select(['id', 'token', 'device_id'])
-            ->chunk(2000, function ($rows) use (&$tokens) {
+            ->select(['id', 'token', 'device_id', 'user_id'])
+            ->chunk(2000, function ($rows) use (&$tokens, &$credentialUsers, $activeIds) {
                 foreach ($rows as $row) {
-                    $tokens[hash('sha256', $row->token)] = (string) $row->device_id;
+                    $hash = hash('sha256', $row->token);
+                    $tokens[$hash] = (string) $row->device_id;
+                    // A disabled account must not be resolvable as an identity,
+                    // even while its old client token is still valid.
+                    if ($row->user_id !== null && isset($activeIds[(int) $row->user_id])) {
+                        $credentialUsers[$hash] = (string) $row->user_id;
+                    }
                 }
             });
-        ksort($tokens);
+        ksort($tokens, SORT_STRING);
+        ksort($credentialUsers, SORT_STRING);
 
         return [
             'mode' => self::mode(),
@@ -111,6 +161,12 @@ class ServerLink
             'incoming_only' => $incomingOnly,
             'tokens' => (object) $tokens,
             'ip_match' => self::ipMatch(),
+            'acl' => [
+                'schema' => self::ACL_SCHEMA,
+                'principals' => (object) $principals,
+                'devices' => (object) $devices,
+                'credential_users' => (object) $credentialUsers,
+            ],
         ];
     }
 
