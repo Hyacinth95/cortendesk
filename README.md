@@ -117,12 +117,25 @@ image with the two build arguments (both default to the existing image and
 version, so an unchanged build behaves exactly as before):
 
 ```bash
-docker build -t cortendesk-server:acl-v2 <path-to-cortendesk-server>
+(
+  cd ../cortendesk-server
+  git submodule update --init --recursive
+  cross build --release --all-features --target x86_64-unknown-linux-musl
+  mkdir -p bin/amd64
+  cp target/x86_64-unknown-linux-musl/release/{hbbs,hbbr,cortendesk-utils} bin/amd64/
+  docker build --platform linux/amd64 --build-arg TARGETARCH=amd64 \
+    -t cortendesk-server:acl-v2 .
+)
 docker build \
+  --platform linux/amd64 \
   --build-arg SERVER_IMAGE=cortendesk-server \
   --build-arg SERVER_VERSION=acl-v2 \
   -t cortendesk:acl-v2 .
 ```
+
+The example starts in the console checkout with the server checkout alongside
+it. It uses `cross` and the Linux amd64 target from the server release workflow.
+Run both image builds with a Docker builder that can see the local server image.
 
 Strict admission is opt-in and enabled on `hbbs` with
 `CORTENDESK_AUTHZ_REQUIRED=1`, alongside `CORTENDESK_CONSOLE_URL` and
