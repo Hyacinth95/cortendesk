@@ -16,7 +16,7 @@ Built on Laravel + Livewire with precompiled assets: **there is no frontend buil
 
 **Console**
 - **Devices** — live fleet with presence, platform icons, aliases, device groups ("folders"), pre-registration, and a recycle bin. One-click connect via `rustdesk://` deep links (the scheme is a setting, for clients built with rdgen) or the built-in web client. Pick your own table columns (CPU, memory, IP, UUID and more — saved per user), export the current view to CSV, and multi-select rows to bulk-delete or add devices to an address book. Each device has a detail page with a hardware summary, a map of who it connected to and from, its file transfers, alarms, notifications and address books, and a button that frees its ID on the bundled ID server so a reinstalled machine can take it back.
-- **Server access control** — with the embedded ID server (or CortenDesk Server 1.1.0+), limit the server to devices you approved, and mark devices incoming only so they can be controlled but cannot start sessions. New devices can land in a default group, and a pending device can be approved automatically when its user signs in. The ID server enforces both. It also reports each device's LAN address seen during connection setup, shown as an optional LAN IP column. CortenDesk Server 1.6.0+ can additionally require an approved account whose devices or device groups cover the target for every new session (ACL v2, strict session admission); enable it on the server with `CORTENDESK_AUTHZ_REQUIRED=1` only when the console and all ID servers are on the paired release. See [CortenDesk Server](https://github.com/marcpope/cortendesk-server#device-policy-from-a-cortendesk-console).
+- **Server access control** — with the embedded ID server (or CortenDesk Server 1.1.0+), limit the server to devices you approved, and mark devices incoming only so they can be controlled but cannot start sessions. New devices can land in a default group, and a pending device can be approved automatically when its user signs in. The ID server enforces both. It also reports each device's LAN address seen during connection setup, shown as an optional LAN IP column. A CortenDesk Server build with ACL v2 support can additionally require an approved account whose devices or device groups cover the target for every new session (strict session admission); enable it on the server with `CORTENDESK_AUTHZ_REQUIRED=1` only when the console and all ID servers are on the paired release. See [CortenDesk Server](https://github.com/marcpope/cortendesk-server#device-policy-from-a-cortendesk-console).
 - **Users & access scoping** — a detail page per user shows their devices, address books, sign-ins, console actions and connections. Admins see everything; regular users see only their own devices plus device groups granted to them or their user groups. The RustDesk client API is scoped with the same rules.
 - **Address books** — full support for the modern multi-address-book API *and* the legacy API: shared books, share rules (everyone / user / group), tags with colors, a note per entry, and a default password per shared book.
 - **Audit logs** — connections (with the note RustDesk clients can leave at the end of a session, and how each one got through: LAN, direct, WebRTC or relay), file transfers, console logins, and security alarms (brute-force/blocked-access events); filterable, exportable to CSV, with configurable retention and automatic nightly pruning. Optionally every record also goes to the container log as one JSON line, for a log shipper.
@@ -109,6 +109,28 @@ CortenDesk Server 1.1.0 or later and give both sides the same secret:
 `CORTENDESK_SERVER_SECRET` on the console, and `CORTENDESK_SERVER_SECRET` plus
 `CORTENDESK_CONSOLE_URL` on `hbbs`. The embedded server needs none of this.
 See [CortenDesk Server](https://github.com/marcpope/cortendesk-server#device-policy-from-a-cortendesk-console).
+
+**Pairing an ACL v2 server build.** Strict session admission needs a
+CortenDesk Server build from the paired ACL v2 branch. The console image keeps
+its published server default; point the local build at the paired signaling
+image with the two build arguments (both default to the existing image and
+version, so an unchanged build behaves exactly as before):
+
+```bash
+docker build -t cortendesk-server:acl-v2 <path-to-cortendesk-server>
+docker build \
+  --build-arg SERVER_IMAGE=cortendesk-server \
+  --build-arg SERVER_VERSION=acl-v2 \
+  -t cortendesk:acl-v2 .
+```
+
+Strict admission is opt-in and enabled on `hbbs` with
+`CORTENDESK_AUTHZ_REQUIRED=1`, alongside `CORTENDESK_CONSOLE_URL` and
+`CORTENDESK_SERVER_SECRET`, only once the console and every ID server run the
+paired build. Leaving the variable unset keeps the legacy device-policy
+behaviour. Disabling it is a compatibility option for deployments without ACL
+v2, not a recommended way to restore access in a strict production deployment;
+a strict deployment should stay closed and be fixed with a paired build.
 
 **Client installer uploads.** System → Client Downloads accepts installers up
 to 512 MB. Change that with `-e CORTENDESK_DOWNLOADS_MAX_MB=1024`; the container

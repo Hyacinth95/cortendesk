@@ -11,11 +11,13 @@
 # ---- stage 0: the ID and relay servers ---------------------------------------
 # Prebuilt static binaries, lifted out of a published image — nothing is
 # compiled here. Source: github.com/marcpope/cortendesk-server (AGPL-3.0, a
-# fork of rustdesk-server). Pinned to an exact version on purpose: the server
-# has its own release cadence, and a console release should never quietly
-# change which server it ships.
+# fork of rustdesk-server). The image and version are pinned on purpose: the
+# server has its own release cadence, and a console release should never
+# quietly change which server it ships. For a paired ACL v2 test build, pass
+# SERVER_IMAGE/SERVER_VERSION explicitly; the defaults are unchanged.
+ARG SERVER_IMAGE=ghcr.io/marcpope/cortendesk-server
 ARG SERVER_VERSION=1.5.1
-FROM ghcr.io/marcpope/cortendesk-server:${SERVER_VERSION} AS server
+FROM ${SERVER_IMAGE}:${SERVER_VERSION} AS server
 
 # ---- stage 1: composer dependencies -----------------------------------------
 FROM composer:2 AS deps
