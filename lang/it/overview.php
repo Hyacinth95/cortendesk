@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Peer-to-peer',
     'path_lan_short' => 'Sulla stessa rete locale',
     'path_relay_short' => 'Tramite il tuo server relay',
-    'path_unknown_short' => 'Non segnalato dal client',
+    'path_unknown_short' => 'Il server non ha potuto confermare il percorso',
     'pct_of_fleet' => ':pct% del parco',
     'platform_mix_appears_once_rustdesk' => 'La distribuzione delle piattaforme compare quando un client RustDesk si collega.',
     'reported_on_each_heartbeat' => 'Comunicata a ogni heartbeat',

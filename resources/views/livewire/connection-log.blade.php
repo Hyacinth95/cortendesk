@@ -15,7 +15,6 @@
             <select class="form-select rd-toolbar-filter" wire:model.live="path" aria-label="{{ __('logs.conn_path') }}">
                 <option value="">{{ __('logs.all_paths') }}</option>
                 <option value="relay">{{ __('logs.path_relay') }}</option>
-                <option value="direct">{{ __('logs.path_direct') }}</option>
                 <option value="lan">{{ __('logs.path_lan') }}</option>
                 <option value="unknown">{{ __('logs.path_unknown') }}</option>
             </select>

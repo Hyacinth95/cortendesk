@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Punto a punto',
     'path_lan_short' => 'En la misma red local',
     'path_relay_short' => 'A través de su servidor de relé',
-    'path_unknown_short' => 'No informado por el cliente',
+    'path_unknown_short' => 'El servidor no pudo confirmar la ruta',
     'pct_of_fleet' => ':pct% de la flota',
     'platform_mix_appears_once_rustdesk' => 'La distribución por plataformas aparece cuando un cliente de RustDesk se registra.',
     'reported_on_each_heartbeat' => 'Se informa en cada heartbeat',

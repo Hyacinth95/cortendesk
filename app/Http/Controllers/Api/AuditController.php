@@ -57,65 +57,69 @@ class AuditController extends Controller
         }
 
         return $this->once($request, 'conn', $id, function () use ($request, $action, $id, $connId, $sessionId) {
-            if ($action === 'new') {
-                if (! $this->isRetriedNew($id, $connId)) {
-                    $row = AuditConnection::create([
-                        'action' => 'new',
+            // Serialise with hbbr's reports for this device: the audit write
+            // and the relay link decision must not read each other stale.
+            ConnectionPath::withDeviceLock($id, function () use ($request, $action, $id, $connId, $sessionId) {
+                if ($action === 'new') {
+                    if (! $this->isRetriedNew($id, $connId)) {
+                        $row = AuditConnection::create([
+                            'action' => 'new',
+                            'conn_id' => $connId,
+                            'rustdesk_id' => $id,
+                            'ip' => $this->clip((string) $request->input('ip', $request->ip()), 45),
+                            'session_id' => $sessionId,
+                            'uuid' => $this->clip((string) $request->input('uuid', '')),
+                            // How hbbs set it up, echoed by 1.5+ devices (issue #130).
+                            'path' => ConnectionPath::fromTag($request->input('conn_audit_ref')),
+                        ]);
+                        ConnectionPath::refresh($row);
+                    }
+
+                    return;
+                }
+
+                $open = AuditConnection::where('rustdesk_id', $id)
+                    ->where('conn_id', $connId)
+                    ->whereNull('closed_at')
+                    ->latest('id')
+                    ->first();
+
+                if ($action === 'close') {
+                    if ($open !== null) {
+                        $open->update(['action' => 'close', 'closed_at' => now()]);
+                        ConnectionPath::refresh($open);
+                    }
+
+                    return;
+                }
+
+                // Authorized: no action key; peer is a 2-element [id, name] array.
+                $peer = (array) $request->input('peer', []);
+                $attributes = [
+                    'action' => 'authorized',
+                    'from_peer' => $this->clip((string) ($peer[0] ?? '')),
+                    'from_name' => $this->clip((string) ($peer[1] ?? '')),
+                    'conn_type' => (int) $request->input('type', 0),
+                ];
+
+                // The controlling client looks its session up by this value.
+                if ($sessionId !== '') {
+                    $attributes['session_id'] = $sessionId;
+                }
+
+                if ($open !== null) {
+                    $open->update($attributes);
+                } else {
+                    $open = AuditConnection::create($attributes + [
                         'conn_id' => $connId,
                         'rustdesk_id' => $id,
-                        'ip' => $this->clip((string) $request->input('ip', $request->ip()), 45),
                         'session_id' => $sessionId,
                         'uuid' => $this->clip((string) $request->input('uuid', '')),
-                        // How hbbs set it up, echoed by 1.5+ devices (issue #130).
-                        'path' => ConnectionPath::fromTag($request->input('conn_audit_ref')),
+                        'ip' => $request->ip(),
                     ]);
-                    ConnectionPath::refresh($row);
                 }
-
-                return;
-            }
-
-            $open = AuditConnection::where('rustdesk_id', $id)
-                ->where('conn_id', $connId)
-                ->whereNull('closed_at')
-                ->latest('id')
-                ->first();
-
-            if ($action === 'close') {
-                if ($open !== null) {
-                    $open->update(['action' => 'close', 'closed_at' => now()]);
-                    ConnectionPath::refresh($open);
-                }
-
-                return;
-            }
-
-            // Authorized: no action key; peer is a 2-element [id, name] array.
-            $peer = (array) $request->input('peer', []);
-            $attributes = [
-                'action' => 'authorized',
-                'from_peer' => $this->clip((string) ($peer[0] ?? '')),
-                'from_name' => $this->clip((string) ($peer[1] ?? '')),
-                'conn_type' => (int) $request->input('type', 0),
-            ];
-
-            // The controlling client looks its session up by this value.
-            if ($sessionId !== '') {
-                $attributes['session_id'] = $sessionId;
-            }
-
-            if ($open !== null) {
-                $open->update($attributes);
-            } else {
-                $open = AuditConnection::create($attributes + [
-                    'conn_id' => $connId,
-                    'rustdesk_id' => $id,
-                    'session_id' => $sessionId,
-                    'uuid' => $this->clip((string) $request->input('uuid', '')),
-                    'ip' => $request->ip(),
-                ]);
-            }
-            ConnectionPath::refresh($open);
+                ConnectionPath::refresh($open);
+            });
         });
     }
 

@@ -40,7 +40,7 @@ return [
     'path_direct_short' => '点对点',
     'path_lan_short' => '在同一局域网内',
     'path_relay_short' => '经由您的中继服务器',
-    'path_unknown_short' => '客户端未报告',
+    'path_unknown_short' => '服务器无法确认连接方式',
     'pct_of_fleet' => '占设备群的 :pct%',
     'platform_mix_appears_once_rustdesk' => '有 RustDesk 客户端上报后，这里会显示平台分布。',
     'reported_on_each_heartbeat' => '每次心跳时上报',

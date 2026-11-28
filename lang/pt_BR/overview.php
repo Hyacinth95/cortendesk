@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Ponto a ponto',
     'path_lan_short' => 'Na mesma rede local',
     'path_relay_short' => 'Pelo seu servidor de relay',
-    'path_unknown_short' => 'Não informado pelo cliente',
+    'path_unknown_short' => 'O servidor não conseguiu confirmar o caminho',
     'pct_of_fleet' => ':pct% da frota',
     'platform_mix_appears_once_rustdesk' => 'A distribuição por plataforma aparece assim que um cliente RustDesk se comunicar.',
     'reported_on_each_heartbeat' => 'Informado a cada heartbeat',

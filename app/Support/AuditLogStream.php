@@ -126,8 +126,8 @@ class AuditLogStream
     /**
      * A remote session event: new, authorized or close (/api/audit/conn), or
      * a close the console inferred ($reason) when the device stopped reporting
-     * it. `transport` is what is known when the line is written: the relay
-     * link is made later, when hbbr reports the session, so it can be missing.
+     * it. `transport` is what is known when the line is written (unknown until
+     * hbbr confirms a relay); the raw requested `path` is separate.
      */
     public static function connection(AuditConnection $row, ?string $reason = null, bool $created = false): void
     {

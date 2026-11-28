@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Peer-to-peer',
     'path_lan_short' => 'V tej istej lokálnej sieti',
     'path_relay_short' => 'Cez váš server relé',
-    'path_unknown_short' => 'Klient nenahlásil',
+    'path_unknown_short' => 'Server nevedel potvrdiť cestu',
     'pct_of_fleet' => ':pct % zariadení',
     'platform_mix_appears_once_rustdesk' => 'Prehľad platforiem sa zobrazí po prvom hlásení klienta RustDesk.',
     'reported_on_each_heartbeat' => 'Hlásené pri každom spojení',

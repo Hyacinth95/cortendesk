@@ -29,7 +29,11 @@ class ConnectionLog extends Component
     #[Url(except: '')]
     public string $dateTo = '';
 
-    /** relay, direct, lan, unknown, or '' for all (issue #130). */
+    /**
+     * relay, direct, lan, unknown, or '' for all (issue #130). Direct is kept
+     * for old saved filters and deliberately matches nothing: the client API
+     * has no authoritative direct outcome, so a punch tag is unknown.
+     */
     #[Url(except: '')]
     public string $path = '';
 
@@ -116,8 +120,8 @@ class ConnectionLog extends Component
                     $row->from_peer,
                     $row->from_name,
                     AuditConnection::englishTypeLabel((int) $row->conn_type),
-                    $row->transport() ?? '',
-                    $row->relaySession?->bytes ?? '',
+                    $row->transport(),
+                    $row->relayConfirmed() ? $row->relaySession?->bytes : '',
                     $row->ip,
                     $row->closed_at?->toDateTimeString() ?? 'active',
                     $row->closed_at ? $row->created_at->diffInSeconds($row->closed_at) : '',

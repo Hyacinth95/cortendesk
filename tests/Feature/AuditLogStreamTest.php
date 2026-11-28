@@ -117,7 +117,7 @@ it('streams a session from open to close, with its path, without the uuid, guid 
     $lines = $read();
     $all = json_encode($lines);
     expect(array_column($lines, 'event'))->toBe(['connection.new', 'connection.authorized', 'connection.close'])
-        ->and($lines[1])->toMatchArray(['device' => '123456789', 'from_peer' => 'web-1', 'from_name' => 'Alice', 'conn_id' => 7, 'path' => 'punch', 'transport' => 'direct'])
+        ->and($lines[1])->toMatchArray(['device' => '123456789', 'from_peer' => 'web-1', 'from_name' => 'Alice', 'conn_id' => 7, 'path' => 'punch', 'transport' => 'unknown'])
         ->and($lines[2]['ts'])->toBe($conn->closed_at->utc()->format('Y-m-d\TH:i:s.u\Z'))
         ->and($lines[2]['ts'])->not->toBe($lines[0]['ts'])
         ->and($all)->not->toContain('ZGV2aWNlLXV1aWQ=')
@@ -130,11 +130,11 @@ it('reports transport as relay once the relay link is in place', function () {
     $relay = RelaySession::forceCreate(['uuid' => 'relay-1', 'rustdesk_id' => '9', 'started_at' => now()]);
 
     $conn = AuditConnection::create(['action' => 'new', 'conn_id' => 1, 'rustdesk_id' => '9']);
-    $conn->forceFill(['relay_session_id' => $relay->id])->saveQuietly();
+    $conn->forceFill(['relay_session_id' => $relay->id, 'relay_confirmed_at' => now()])->saveQuietly();
     $conn->update(['action' => 'close', 'closed_at' => now()]);
 
     [$new, $close] = $read();
-    expect($new)->not->toHaveKey('transport')
+    expect($new['transport'])->toBe('unknown')
         ->and($close['transport'])->toBe('relay');
 });
 

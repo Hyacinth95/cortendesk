@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Напрямую между узлами',
     'path_lan_short' => 'В той же локальной сети',
     'path_relay_short' => 'Через ваш сервер ретрансляции',
-    'path_unknown_short' => 'Клиент не сообщил',
+    'path_unknown_short' => 'Сервер не смог подтвердить путь',
     'pct_of_fleet' => ':pct% парка',
     'platform_mix_appears_once_rustdesk' => 'Распределение по платформам появится, когда клиент RustDesk выйдет на связь.',
     'reported_on_each_heartbeat' => 'Передаётся в каждом heartbeat-сигнале',

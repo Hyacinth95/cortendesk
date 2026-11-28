@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Pair à pair',
     'path_lan_short' => 'Sur le même réseau local',
     'path_relay_short' => 'Par votre serveur relais',
-    'path_unknown_short' => 'Non signalé par le client',
+    'path_unknown_short' => 'Le serveur n\'a pas pu confirmer le chemin',
     'pct_of_fleet' => ':pct % du parc',
     'platform_mix_appears_once_rustdesk' => 'La répartition des plateformes apparaît dès qu’un client RustDesk se signale.',
     'reported_on_each_heartbeat' => 'Signalé à chaque signal de présence',

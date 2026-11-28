@@ -96,22 +96,45 @@ class ServerLinkController extends Controller
             'sessions.*.bytes' => ['nullable', 'integer', 'min:0'],
         ]);
 
-        foreach ($data['sessions'] as $report) {
-            $relay = RelaySession::firstOrNew(['uuid' => $report['uuid']]);
-            $relay->fill([
-                'rustdesk_id' => $report['id'],
-                'conn_type' => ConnectionPath::sessionType((int) ($report['conn_type'] ?? 0)),
-                'controller_ip' => $report['controller_ip'] ?? $relay->controller_ip,
-                'device_ip' => $report['device_ip'] ?? $relay->device_ip,
-                'started_at' => $relay->started_at ?? ConnectionPath::reportedTime($report['started_at'] ?? null) ?? now(),
-            ]);
-            // A close never gets undone by a late copy of the open.
-            if (isset($report['ended_at'])) {
-                $relay->ended_at = ConnectionPath::reportedTime($report['ended_at']) ?? now();
-                $relay->bytes = max((int) $relay->bytes, (int) ($report['bytes'] ?? 0));
-            }
-            $relay->save();
-            ConnectionPath::linkRelay($relay);
+        // hbbr batches sessions for the whole fleet. Lock per device, the same
+        // key the device's audit requests use, so a report and a close cannot
+        // each decide from the other's stale row. One lock at a time: no
+        // nesting and no ordering deadlock between devices.
+        $byDevice = collect($data['sessions'])->groupBy('id');
+
+        foreach ($byDevice as $id => $reports) {
+            ConnectionPath::withDeviceLock((string) $id, function () use ($reports) {
+                foreach ($reports as $report) {
+                    $relay = RelaySession::firstOrNew(['uuid' => $report['uuid']]);
+
+                    // The open normally arrives first, but a late copy of it can also
+                    // repair a start that an end-first report had to default to now.
+                    $started = ConnectionPath::reportedTime($report['started_at'] ?? null);
+                    if ($started !== null && ($relay->started_at === null || $started->lt($relay->started_at))) {
+                        $relay->started_at = $started;
+                    }
+
+                    $relay->fill([
+                        'rustdesk_id' => $report['id'],
+                        'conn_type' => ConnectionPath::sessionType((int) ($report['conn_type'] ?? 0)),
+                        'controller_ip' => $report['controller_ip'] ?? $relay->controller_ip,
+                        'device_ip' => $report['device_ip'] ?? $relay->device_ip,
+                    ]);
+                    $relay->started_at ??= now();
+
+                    // A close never gets undone by a late copy of the open, and a
+                    // duplicated or out-of-order close cannot move the end backwards.
+                    if (isset($report['ended_at'])) {
+                        $ended = ConnectionPath::reportedTime($report['ended_at']) ?? now();
+                        if ($relay->ended_at === null || $ended->gt($relay->ended_at)) {
+                            $relay->ended_at = $ended;
+                        }
+                        $relay->bytes = max((int) $relay->bytes, (int) ($report['bytes'] ?? 0));
+                    }
+                    $relay->save();
+                    ConnectionPath::linkRelay($relay);
+                }
+            });
         }
 
         return response()->json(['stored' => count($data['sessions'])]);

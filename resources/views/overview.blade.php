@@ -123,6 +123,7 @@
                              opens the connection log filtered to that path. --}}
                         <ul class="rd-pathlist">
                             @foreach ($pathMix as $key => $count)
+                                @continue($count === 0)
                                 <li class="{{ $pathTones[$key] }}">
                                     <a href="{{ route('logs.connections', ['path' => $key, 'dateFrom' => $pathFrom]) }}" class="rd-pathlist-row">
                                         <span class="rd-avatar rd-avatar-lg"><i class="{{ $pathIcons[$key] }}"></i></span>

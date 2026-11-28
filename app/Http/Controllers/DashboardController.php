@@ -99,10 +99,11 @@ class DashboardController extends Controller
     }
 
     /**
-     * How the sessions in the window got through (issue #130): relay, direct,
-     * lan, unknown. Only sessions that logged in count; the attempts that lost
-     * the race to them do not. null until any session has a known path, so
-     * the panel stays away on servers that do not report it.
+     * How the sessions in the window got through (issue #130): relay, lan,
+     * unknown. Only sessions that logged in count; the attempts that lost
+     * the race to them do not. Unknown is a real answer (a requested punch
+     * tag the client API cannot confirm), so the panel appears whenever the
+     * window has a completed session; null only when it has none.
      *
      * @param  array<int,string>|null  $visibleIds  null = all devices (admin)
      * @return array<string,int>|null
@@ -119,11 +120,11 @@ class DashboardController extends Controller
             ->pluck('c', 'transport');
 
         $mix = [];
-        foreach (['relay', 'direct', 'lan', 'unknown'] as $key) {
+        foreach (['relay', 'lan', 'unknown'] as $key) {
             $mix[$key] = (int) ($counts[$key] ?? 0);
         }
 
-        return $mix['relay'] + $mix['direct'] + $mix['lan'] > 0 ? $mix : null;
+        return array_sum($mix) > 0 ? $mix : null;
     }
 
     /** Device platform mix: top 3 platforms + Other (max 4 donut segments). */

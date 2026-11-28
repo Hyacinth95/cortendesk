@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
 
-#[Fillable(['action', 'conn_id', 'rustdesk_id', 'from_peer', 'from_name', 'ip', 'session_id', 'conn_type', 'path', 'uuid', 'closed_at', 'guid', 'note', 'note_user_id', 'noted_at'])]
+#[Fillable(['action', 'conn_id', 'rustdesk_id', 'from_peer', 'from_name', 'ip', 'session_id', 'conn_type', 'path', 'uuid', 'closed_at', 'guid', 'note', 'note_user_id', 'noted_at', 'relay_confirmed_at'])]
 class AuditConnection extends Model
 {
     /** Longest end-of-session note kept. The Flutter client caps its field at 256. */
@@ -34,51 +34,73 @@ class AuditConnection extends Model
     }
 
     /**
-     * How the connection got through: relay, lan, direct, direct-webrtc
-     * (direct or WebRTC; hbbs offered both and only the controller knows
-     * which won), or null when nothing says. Relay is proven by our relay's
-     * own report; the rest comes from hbbs's tag, which 1.5+ devices echo.
+     * A relay link that is strong enough to show as relay. A session hbbr has
+     * only opened is provisional: it may still lose the race to another
+     * attempt, so it is kept for the linker but not projected as relay.
+     *
+     * Pre-P0 links have no relay_confirmed_at and stay unconfirmed; the old
+     * same-close rule could attach a losing handshake, and inventing a
+     * confirmation for them would preserve that mistake.
      */
-    public function transport(): ?string
+    public function relayConfirmed(): bool
     {
-        if ($this->relay_session_id !== null) {
-            return 'relay';
-        }
-
-        return match ($this->path) {
-            'relay' => 'relay',
-            'lan' => 'lan',
-            'punch' => 'direct',
-            'punch-webrtc' => 'direct-webrtc',
-            default => null,
-        };
+        return $this->relay_session_id !== null && $this->relay_confirmed_at !== null;
     }
 
     /**
-     * The same decision as transport(), in SQL, folded to the four the
-     * screens filter and count by: relay, direct, lan, unknown.
+     * How the connection got through: relay, lan, or unknown.
+     *
+     * Relay is proven by our own relay's confirmation, or requested by an
+     * explicit hbbs relay tag. A request is not proof: the tag-only relay
+     * row is unknown here and in every aggregate, while the connection log
+     * badge and the raw path keep the request visible. An hbbs
+     * punch/punch-webrtc tag is the same kind of request (one hole starts
+     * several attempts at once), so it is unknown too. LAN tags remain
+     * visible because the local-address path is the one hbbs can set up
+     * directly and the client completes it the same way.
      */
-    public const TRANSPORT_SQL = "CASE WHEN relay_session_id IS NOT NULL OR path = 'relay' THEN 'relay'"
+    public function transport(): string
+    {
+        if ($this->relayConfirmed()) {
+            return 'relay';
+        }
+
+        return $this->path === 'lan' ? 'lan' : 'unknown';
+    }
+
+    /**
+     * The same decision as transport(), in SQL, folded to the three the
+     * screens filter and count by: relay, lan, unknown. Only a row the
+     * linker confirmed is relay; a requested or provisional relay is not.
+     */
+    public const TRANSPORT_SQL = "CASE WHEN relay_session_id IS NOT NULL AND relay_confirmed_at IS NOT NULL THEN 'relay'"
         ." WHEN path = 'lan' THEN 'lan'"
-        ." WHEN path IN ('punch', 'punch-webrtc') THEN 'direct'"
         ." ELSE 'unknown' END";
 
     /**
-     * Narrow a query to one of relay, direct, lan, unknown. Like the Overview
-     * count, only sessions that logged in have a path; an attempt that lost
-     * the race (no peer) stays out of every one (issue #169).
+     * Narrow a query to one of relay, lan, unknown. Like the Overview count,
+     * only sessions that logged in have a path; an attempt that lost the race
+     * (no peer) stays out of every one (issue #169).
+     *
+     * "Direct" remains accepted for old saved filters but matches nothing:
+     * the client API has no authoritative direct outcome, and a punch tag
+     * must not be presented as one.
      */
     public static function whereTransport(Builder $query, string $transport): Builder
     {
         $query->whereNotNull('from_peer')->where('from_peer', '!=', '');
 
+        $unconfirmed = fn (Builder $q) => $q->whereNull('relay_session_id')->orWhereNull('relay_confirmed_at');
+        $confirmed = fn (Builder $q) => $q->whereNotNull('relay_session_id')->whereNotNull('relay_confirmed_at');
+
         return match ($transport) {
-            'relay' => $query->where(fn (Builder $q) => $q->whereNotNull('relay_session_id')->orWhere('path', 'relay')),
-            'lan' => $query->whereNull('relay_session_id')->where('path', 'lan'),
-            'direct' => $query->whereNull('relay_session_id')->whereIn('path', ['punch', 'punch-webrtc']),
-            // The ELSE of TRANSPORT_SQL: no path, or one it does not know.
-            'unknown' => $query->whereNull('relay_session_id')->where(fn (Builder $q) => $q->whereNull('path')
-                ->orWhereNotIn('path', ['relay', 'lan', 'punch', 'punch-webrtc'])),
+            'relay' => $query->where($confirmed),
+            'lan' => $query->where('path', 'lan')->where($unconfirmed),
+            'direct' => $query->whereRaw('1 = 0'),
+            // The ELSE of TRANSPORT_SQL: no path, a requested relay, or a
+            // requested punch this server cannot confirm.
+            'unknown' => $query->where($unconfirmed)
+                ->where(fn (Builder $q) => $q->whereNull('path')->orWhere('path', '!=', 'lan')),
             default => $query,
         };
     }
@@ -281,6 +303,7 @@ class AuditConnection extends Model
             'disconnect_sent_at' => 'datetime',
             'note_user_id' => 'integer',
             'noted_at' => 'datetime',
+            'relay_confirmed_at' => 'datetime',
         ];
     }
 }

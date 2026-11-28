@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Egyenrangú kapcsolat',
     'path_lan_short' => 'Ugyanazon a helyi hálózaton',
     'path_relay_short' => 'Az Ön továbbítószerverén át',
-    'path_unknown_short' => 'A kliens nem jelentette',
+    'path_unknown_short' => 'A szerver nem tudta megerősíteni az útvonalat',
     'pct_of_fleet' => 'a flotta :pct%-a',
     'platform_mix_appears_once_rustdesk' => 'A platformmegoszlás akkor jelenik meg, ha egy RustDesk-kliens jelentkezik.',
     'reported_on_each_heartbeat' => 'Minden életjellel jelentve',

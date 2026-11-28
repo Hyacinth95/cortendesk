@@ -40,7 +40,7 @@ return [
     'path_direct_short' => 'Peer-to-peer',
     'path_lan_short' => 'Op hetzelfde lokale netwerk',
     'path_relay_short' => 'Via uw relayserver',
-    'path_unknown_short' => 'Niet gemeld door de client',
+    'path_unknown_short' => 'De server kon het pad niet bevestigen',
     'pct_of_fleet' => ':pct% van het apparatenpark',
     'platform_mix_appears_once_rustdesk' => 'De verdeling over platforms verschijnt zodra een RustDesk-client zich meldt.',
     'reported_on_each_heartbeat' => 'Gemeld bij elke heartbeat',
