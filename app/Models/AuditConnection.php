@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
 
-#[Fillable(['action', 'conn_id', 'rustdesk_id', 'from_peer', 'from_name', 'ip', 'session_id', 'conn_type', 'path', 'uuid', 'closed_at', 'guid', 'note', 'note_user_id', 'noted_at', 'relay_confirmed_at'])]
+#[Fillable(['action', 'conn_id', 'rustdesk_id', 'from_peer', 'from_name', 'ip', 'session_id', 'conn_type', 'path', 'uuid', 'closed_at', 'guid', 'note', 'note_user_id', 'noted_at', 'relay_confirmed_at', 'direct_evidence_id'])]
 class AuditConnection extends Model
 {
     /** Longest end-of-session note kept. The Flutter client caps its field at 256. */
@@ -48,19 +48,15 @@ class AuditConnection extends Model
     }
 
     /**
-     * How the connection got through: relay, lan, or unknown.
-     *
-     * Relay is proven by our own relay's confirmation, or requested by an
-     * explicit hbbs relay tag. A request is not proof: the tag-only relay
-     * row is unknown here and in every aggregate, while the connection log
-     * badge and the raw path keep the request visible. An hbbs
-     * punch/punch-webrtc tag is the same kind of request (one hole starts
-     * several attempts at once), so it is unknown too. LAN tags remain
-     * visible because the local-address path is the one hbbs can set up
-     * directly and the client completes it the same way.
+     * The carried path. A signed result from the device confirms direct;
+     * hbbr confirms relay. The local-address path retains its LAN tag.
      */
     public function transport(): string
     {
+        if ($this->direct_evidence_id !== null) {
+            return 'direct';
+        }
+
         if ($this->relayConfirmed()) {
             return 'relay';
         }
@@ -69,40 +65,23 @@ class AuditConnection extends Model
     }
 
     /**
-     * The same decision as transport(), in SQL, folded to the three the
-     * screens filter and count by: relay, lan, unknown. Only a row the
-     * linker confirmed is relay; a requested or provisional relay is not.
+     * The same decision as transport(), used for filtering and aggregation.
      */
-    public const TRANSPORT_SQL = "CASE WHEN relay_session_id IS NOT NULL AND relay_confirmed_at IS NOT NULL THEN 'relay'"
+    public const TRANSPORT_SQL = "CASE WHEN direct_evidence_id IS NOT NULL THEN 'direct'"
+        ." WHEN relay_session_id IS NOT NULL AND relay_confirmed_at IS NOT NULL THEN 'relay'"
         ." WHEN path = 'lan' THEN 'lan'"
         ." ELSE 'unknown' END";
 
     /**
-     * Narrow a query to one of relay, lan, unknown. Like the Overview count,
-     * only sessions that logged in have a path; an attempt that lost the race
-     * (no peer) stays out of every one (issue #169).
-     *
-     * "Direct" remains accepted for old saved filters but matches nothing:
-     * the client API has no authoritative direct outcome, and a punch tag
-     * must not be presented as one.
+     * Like the Overview count, only sessions that logged in have a path.
      */
     public static function whereTransport(Builder $query, string $transport): Builder
     {
         $query->whereNotNull('from_peer')->where('from_peer', '!=', '');
 
-        $unconfirmed = fn (Builder $q) => $q->whereNull('relay_session_id')->orWhereNull('relay_confirmed_at');
-        $confirmed = fn (Builder $q) => $q->whereNotNull('relay_session_id')->whereNotNull('relay_confirmed_at');
-
-        return match ($transport) {
-            'relay' => $query->where($confirmed),
-            'lan' => $query->where('path', 'lan')->where($unconfirmed),
-            'direct' => $query->whereRaw('1 = 0'),
-            // The ELSE of TRANSPORT_SQL: no path, a requested relay, or a
-            // requested punch this server cannot confirm.
-            'unknown' => $query->where($unconfirmed)
-                ->where(fn (Builder $q) => $q->whereNull('path')->orWhere('path', '!=', 'lan')),
-            default => $query,
-        };
+        return in_array($transport, ['relay', 'direct', 'lan', 'unknown'], true)
+            ? $query->whereRaw('('.self::TRANSPORT_SQL.') = ?', [$transport])
+            : $query;
     }
 
     /** Who wrote the note; null for the tokenless in-session note. */

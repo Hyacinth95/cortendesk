@@ -10,6 +10,7 @@ use App\Models\ClientToken;
 use App\Models\Device;
 use App\Services\AppriseNotifications;
 use App\Services\ConnectionPath;
+use App\Services\DirectConnectionEvidence;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -94,6 +95,10 @@ class AuditController extends Controller
                 }
 
                 // Authorized: no action key; peer is a 2-element [id, name] array.
+                if ($open?->direct_evidence_id !== null) {
+                    return;
+                }
+
                 $peer = (array) $request->input('peer', []);
                 $attributes = [
                     'action' => 'authorized',
@@ -101,6 +106,23 @@ class AuditController extends Controller
                     'from_name' => $this->clip((string) ($peer[1] ?? '')),
                     'conn_type' => (int) $request->input('type', 0),
                 ];
+
+                if ($action === null && $request->input('type') === 0) {
+                    $evidence = DirectConnectionEvidence::verify(
+                        $request->input('direct_audit_ref'),
+                        $request->input('direct_audit_signature'),
+                        $id,
+                        $connId,
+                        $sessionId,
+                        $attributes['from_peer'],
+                    );
+                    if ($evidence !== null) {
+                        if (AuditConnection::where('direct_evidence_id', $evidence['direct_evidence_id'])->exists()) {
+                            return;
+                        }
+                        $attributes += $evidence;
+                    }
+                }
 
                 // The controlling client looks its session up by this value.
                 if ($sessionId !== '') {

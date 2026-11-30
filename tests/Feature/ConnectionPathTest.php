@@ -51,6 +51,27 @@ function connAuthorized(int $connId, int $type = 0, string $id = '111111111', st
     ])->assertOk();
 }
 
+function signedDirectReport(int $connId, ?int $expiry = null, string $secret = PATH_SECRET): array
+{
+    $id = '111111111';
+    $peer = '222222222';
+    $sessionId = '18446744073709551615';
+    $key = sodium_crypto_sign_keypair();
+    $publicKey = bin2hex(sodium_crypto_sign_publickey($key));
+    $nonce = bin2hex(random_bytes(16));
+    $expiry ??= now()->timestamp + 600;
+    $body = "cd1/punch/$expiry.$publicKey.$nonce";
+    $reference = $body.'.'.hash_hmac('sha256', "$body\n$id", $secret);
+    $message = "cortendesk-direct-ipv4-udp-v1\n$reference\n$id\n$connId\n$sessionId\n$peer";
+    $signature = sodium_crypto_sign_detached($message, sodium_crypto_sign_secretkey($key));
+
+    return [
+        'id' => $id, 'conn_id' => $connId, 'session_id' => $sessionId,
+        'type' => 0, 'peer' => [$peer, 'Front Desk'],
+        'direct_audit_ref' => $reference, 'direct_audit_signature' => base64_encode($signature),
+    ];
+}
+
 function connClose(int $connId, string $id = '111111111'): void
 {
     test()->postJson('/api/audit/conn', [
@@ -107,6 +128,59 @@ it('keeps the path hbbs tagged the connection with, without inventing direct', f
         // not confirmation: transport, filters, CSV and overview say unknown.
         ->and(connRow(5)->transport())->toBe('unknown')
         ->and(connRow(5)->relayConfirmed())->toBeFalse();
+});
+
+it('projects verified UDP as direct while linking a concurrent relay to its own session', function () {
+    $direct = signedDirectReport(1);
+    connNew(1, $direct['direct_audit_ref']);
+    connNew(2, 'cd1/punch');
+    connAuthorized(2);
+    $this->postJson('/api/audit/conn', $direct)->assertOk();
+
+    $start = now();
+    $this->travel(65)->seconds();
+    relayReport(['started_at' => $start->timestamp, 'ended_at' => now()->timestamp, 'bytes' => 759861])->assertOk();
+    connClose(1);
+    connClose(2);
+
+    expect(connRow(1)->transport())->toBe('direct')
+        ->and(connRow(1)->path)->toBe('punch')
+        ->and(connRow(1)->relay_session_id)->toBeNull()
+        ->and(connRow(2)->transport())->toBe('relay');
+
+    $admin = User::factory()->admin()->create();
+    $log = Livewire::actingAs($admin)->test(ConnectionLog::class)->set('path', 'direct');
+    expect($log->viewData('connections')->pluck('conn_id')->all())->toBe([1]);
+    $export = $log->call('export')->assertFileDownloaded('connection-log.csv');
+    expect(base64_decode($export->effects['download']['content']))->toContain(',direct,')->not->toContain(',relay,');
+    $this->actingAs($admin)->get('/?range=14')->assertOk()->assertSee(e(route('logs.connections', [
+        'path' => 'direct', 'dateFrom' => now()->subDays(13)->toDateString(),
+    ])), false);
+});
+
+it('requires an authentic fresh report bound to this connection and consumes its reference once', function () {
+    $direct = signedDirectReport(1);
+    connNew(1, $direct['direct_audit_ref']);
+
+    $this->postJson('/api/audit/conn', array_replace($direct, ['direct_audit_signature' => base64_encode(random_bytes(64))]))->assertOk();
+    expect(connRow(1)->transport())->toBe('unknown');
+
+    $this->postJson('/api/audit/conn', signedDirectReport(1, secret: 'untrusted-issuer'))->assertOk();
+    expect(connRow(1)->transport())->toBe('unknown');
+
+    $this->postJson('/api/audit/conn', array_replace($direct, ['session_id' => '78']))->assertOk();
+    expect(connRow(1)->transport())->toBe('unknown');
+
+    $this->postJson('/api/audit/conn', signedDirectReport(1, now()->timestamp - 1))->assertOk();
+    expect(connRow(1)->transport())->toBe('unknown');
+
+    $this->postJson('/api/audit/conn', $direct)->assertOk();
+    $this->postJson('/api/audit/conn', array_replace($direct, ['peer' => ['333333333', 'Other']]))->assertOk();
+    expect(connRow(1)->from_peer)->toBe('222222222');
+
+    connClose(1);
+    $this->postJson('/api/audit/conn', $direct + ['nonce' => 'retry-after-close'])->assertOk();
+    expect(connRow(1)->transport())->toBe('direct');
 });
 
 it('labels a relay tag as requested and keeps it out of confirmed stats', function () {
@@ -416,9 +490,8 @@ it('filters and exports the connection log by the confirmed path only', function
     $log->set('path', 'unknown');
     expect($ids())->toBe([1, 3]);
 
-    // The stale Direct option is gone; an old ?path=direct bookmark still
-    // resolves to an empty, not mislabelled, result.
-    $log->assertDontSee('value="direct"', false);
+    // The direct filter is available before any device reports a verified outcome.
+    $log->assertSee('value="direct"', false);
     $old = Livewire::actingAs($admin)->withQueryParams(['path' => 'direct'])->test(ConnectionLog::class);
     expect($old->viewData('connections')->total())->toBe(0);
 

@@ -48,13 +48,16 @@ class ApiTokenCan
             ], 401);
         }
 
+        $enrollment = $token->isDeviceEnrollment();
+        $allowed = ! $enrollment && $also !== 'enroll' && $token->allows($resource, $level);
         $addOnly = false;
-        if (! $token->allows($resource, $level) && $also === 'add') {
+        if (! $allowed && $also === ($enrollment ? 'enroll' : 'add')) {
             $book = $request->route('addressBook');
-            $addOnly = $token->mayAddTo((int) ($book instanceof AddressBook ? $book->getKey() : $book));
+            $allowed = $token->mayAddTo((int) ($book instanceof AddressBook ? $book->getKey() : $book));
+            $addOnly = $allowed && ! $enrollment;
         }
 
-        if (! $addOnly && ! $token->allows($resource, $level)) {
+        if (! $allowed) {
             AuditLogStream::apiToken($request, $token, $resource, $level, 403);
 
             return response()->json([

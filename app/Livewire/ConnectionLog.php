@@ -29,11 +29,7 @@ class ConnectionLog extends Component
     #[Url(except: '')]
     public string $dateTo = '';
 
-    /**
-     * relay, direct, lan, unknown, or '' for all (issue #130). Direct is kept
-     * for old saved filters and deliberately matches nothing: the client API
-     * has no authoritative direct outcome, so a punch tag is unknown.
-     */
+    /** Actual transport: relay, direct, lan, unknown, or '' for all. */
     #[Url(except: '')]
     public string $path = '';
 

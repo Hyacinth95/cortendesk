@@ -39,6 +39,8 @@ class AuditsController extends AdminApiController
             'conn_type' => $r->conn_type,
             'ip' => $r->ip,
             'session_id' => $r->session_id,
+            'requested_path' => $r->path,
+            'transport' => $r->transport(),
             'created_at' => $r->created_at?->toIso8601String(),
             'closed_at' => $r->closed_at?->toIso8601String(),
             'note' => $r->note,

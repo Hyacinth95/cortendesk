@@ -3,6 +3,7 @@
 use App\Http\Controllers\AdminApi\AddressBooksController;
 use App\Http\Controllers\AdminApi\AuditsController;
 use App\Http\Controllers\AdminApi\DeviceGroupsController;
+use App\Http\Controllers\AdminApi\DeviceEnrollmentController;
 use App\Http\Controllers\AdminApi\DevicesController;
 use App\Http\Controllers\AdminApi\UserGroupsController;
 use App\Http\Controllers\AdminApi\UsersController;
@@ -168,6 +169,8 @@ Route::middleware(['auth:api-token', 'throttle:120,1,admin-api'])
 
         Route::get('/address-books/{addressBook}/peers', [AddressBooksController::class, 'peers'])->middleware('api-token-can:address_book,r');
         Route::post('/address-books/{addressBook}/peers', [AddressBooksController::class, 'storePeer'])->middleware('api-token-can:address_book,rw,add');
+        Route::post('/address-books/{addressBook}/enrollment-challenge', [DeviceEnrollmentController::class, 'challenge'])->middleware('api-token-can:address_book,rw,enroll');
+        Route::post('/address-books/{addressBook}/enrollment', [DeviceEnrollmentController::class, 'store'])->middleware('api-token-can:address_book,rw,enroll');
         Route::put('/address-books/{addressBook}/peers/{peer}', [AddressBooksController::class, 'updatePeer'])->middleware('api-token-can:address_book,rw');
         Route::delete('/address-books/{addressBook}/peers/{peer}', [AddressBooksController::class, 'destroyPeer'])->middleware('api-token-can:address_book,rw');
 

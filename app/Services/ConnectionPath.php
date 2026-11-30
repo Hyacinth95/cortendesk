@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Cache;
 /**
  * How a connection got through: relayed, direct, or on the LAN (issue #130).
  *
- * Two sources, neither enough alone:
+ * The requested path and the actual session come from different sources:
  *
  * - hbbs tags the request it sends a device (`cd1/lan`, `cd1/punch`,
  *   `cd1/punch-webrtc`, `cd1/relay`) and RustDesk 1.5+ devices echo the tag
@@ -22,6 +22,8 @@ use Illuminate\Support\Facades\Cache;
  *   therefore a requested path, not proof of a direct session.
  * - hbbr reports every session it carries (RelaySession). That is the only
  *   proof a session was relayed, and it works for any client version.
+ * - A controlled device can send signed evidence for its authorized IPv4
+ *   UDP/KCP session. That row is excluded from the relay time-window matcher.
  *
  * Every attempt the device opens posts its own audit row, and the losing
  * attempts close within seconds without logging in. A relay session is
@@ -127,7 +129,7 @@ class ConnectionPath
         }
         $path = substr($tag, strlen(self::TAG_PREFIX));
 
-        return in_array($path, self::PATHS, true) ? $path : null;
+        return in_array($path, self::PATHS, true) ? $path : DirectConnectionEvidence::requestedPath($tag);
     }
 
     public static function sessionType(int $relayConnType): int
@@ -281,6 +283,7 @@ class ConnectionPath
         return AuditConnection::query()
             ->where('rustdesk_id', $relay->rustdesk_id)
             ->where('conn_type', $relay->conn_type)
+            ->whereNull('direct_evidence_id')
             ->whereNotNull('from_peer')
             ->where('from_peer', '!=', '')
             ->whereBetween('created_at', [
@@ -330,7 +333,7 @@ class ConnectionPath
      */
     private static function evidence(RelaySession $relay, AuditConnection $row): ?int
     {
-        if ($row->from_peer === null || $row->from_peer === '') {
+        if ($row->direct_evidence_id !== null || $row->from_peer === null || $row->from_peer === '') {
             return null;
         }
         if ((int) $row->conn_type !== (int) $relay->conn_type) {

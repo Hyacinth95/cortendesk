@@ -99,11 +99,8 @@ class DashboardController extends Controller
     }
 
     /**
-     * How the sessions in the window got through (issue #130): relay, lan,
-     * unknown. Only sessions that logged in count; the attempts that lost
-     * the race to them do not. Unknown is a real answer (a requested punch
-     * tag the client API cannot confirm), so the panel appears whenever the
-     * window has a completed session; null only when it has none.
+     * How the sessions in the window got through. Only sessions that logged
+     * in count, including those whose actual transport is unknown.
      *
      * @param  array<int,string>|null  $visibleIds  null = all devices (admin)
      * @return array<string,int>|null
@@ -120,7 +117,7 @@ class DashboardController extends Controller
             ->pluck('c', 'transport');
 
         $mix = [];
-        foreach (['relay', 'lan', 'unknown'] as $key) {
+        foreach (['relay', 'direct', 'lan', 'unknown'] as $key) {
             $mix[$key] = (int) ($counts[$key] ?? 0);
         }
 

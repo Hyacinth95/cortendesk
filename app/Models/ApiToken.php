@@ -16,7 +16,7 @@ use Illuminate\Support\Str;
  * route via the `api-token-can:<resource>,<level>` middleware.
  */
 #[Fillable(['name', 'token_hash', 'token_prefix', 'user_id', 'permissions', 'address_book_add', 'last_used_at', 'expires_at', 'is_active'])]
-#[Hidden(['token_hash'])]
+#[Hidden(['token_hash', 'enrollment_peer_identity', 'enrollment_nonce_hash'])]
 class ApiToken extends Model
 {
     /**
@@ -131,6 +131,11 @@ class ApiToken extends Model
     public function mayAddTo(int $bookId): bool
     {
         return in_array($bookId, array_map('intval', $this->address_book_add ?? []), true);
+    }
+
+    public function isDeviceEnrollment(): bool
+    {
+        return $this->enrollment_device_id !== null;
     }
 
     public function isValid(): bool
